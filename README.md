@@ -40,7 +40,7 @@ Juego de Baloncesto
 Puedes probar el juego directamente aquí: [Enlace a tu demo o GitHub Pages]
 
 ## 👤 Autor
-* **[Tu Nombre]** - [Tu perfil de GitHub](https://github.com[tu-usuario])
+* **[Bradley Rodriguez]** - [Tu perfil de GitHub](https://github.com[tu-usuario])
 
 ## 📄 Licencia
 Este proyecto está bajo la Licencia [MIT / GNU / etc.] - mira el archivo `LICENSE` para más detalles.
