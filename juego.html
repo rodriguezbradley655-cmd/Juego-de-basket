@@ -1,0 +1,908 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <title>BRAD #7: THE NEVER GIVE UP HOOPS</title>
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+      user-select: none;
+    }
+    body {
+      background: #060913;
+      color: #fff;
+      font-family: 'Courier New', Courier, monospace;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      overflow: hidden;
+    }
+    #game-container {
+      position: relative;
+      border: 3px solid #00d0ff;
+      border-radius: 8px;
+      box-shadow: 0 0 40px rgba(0, 208, 255, 0.4);
+      background: #000;
+    }
+    canvas {
+      display: block;
+      image-rendering: pixelated;
+    }
+    #instructions {
+      margin-top: 14px;
+      font-size: 14px;
+      color: #79a9d2;
+      text-align: center;
+    }
+    #instructions span {
+      color: #fff;
+      font-weight: bold;
+    }
+  </style>
+</head>
+<body>
+
+  <div id="game-container">
+    <canvas id="gameCanvas" width="960" height="540"></canvas>
+  </div>
+  <div id="instructions">
+    [<span>A / D / Flechas</span>] Moverse &nbsp;|&nbsp;
+    [<span>W / Arriba</span>] Saltar &nbsp;|&nbsp;
+    [<span>SHIFT / J</span>] ⚡ Dash de Rapidez &nbsp;|&nbsp;
+    [<span>ESPACIO / K</span>] 🏀 Tiro / Mate Creativo
+  </div>
+
+<script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+
+let gameState = 'TITLE'; // TITLE, PLAYING, GAMEOVER, VICTORY
+let currentLevel = 1;
+let score = 0;
+let streak = 0;
+let basketsInLevel = 0;
+let shotClock = 24;
+let clockCounter = 0;
+let cameraShake = 0;
+let gameOverReason = '';
+
+// --- SINTETIZADOR DE AUDIO CHIPTUNE (WEB AUDIO API) ---
+let audioCtx = null;
+
+function playChiptune(freq, type = 'square', duration = 0.1, volume = 0.15) {
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+    gain.gain.setValueAtTime(volume, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + duration);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + duration);
+  } catch (e) {}
+}
+
+function soundSwish() {
+  playChiptune(523, 'sine', 0.08, 0.2);
+  setTimeout(() => playChiptune(784, 'sine', 0.1, 0.25), 60);
+  setTimeout(() => playChiptune(1046, 'triangle', 0.2, 0.3), 120);
+}
+
+function soundDunk() {
+  playChiptune(90, 'sawtooth', 0.3, 0.4);
+  playChiptune(180, 'square', 0.18, 0.3);
+}
+
+function soundWhistle() {
+  playChiptune(1760, 'square', 0.12, 0.2);
+  setTimeout(() => playChiptune(1760, 'square', 0.12, 0.2), 140);
+}
+
+function soundHurt() {
+  playChiptune(110, 'sawtooth', 0.2, 0.3);
+}
+
+// Música ambiental Chiptune
+let musicBeat = 0;
+setInterval(() => {
+  if (gameState === 'PLAYING' && audioCtx) {
+    const bassline = [110, 110, 138, 146, 110, 98, 110, 164];
+    playChiptune(bassline[musicBeat % bassline.length], 'triangle', 0.1, Brad.onFire ? 0.09 : 0.05);
+    if (musicBeat % 4 === 2) playChiptune(300, 'square', 0.05, 0.02);
+    musicBeat++;
+  }
+}, 160);
+
+// --- PROTAGONISTA: BRAD #7 ---
+const Brad = {
+  x: 90,
+  y: 380,
+  w: 38,
+  h: 62,
+  vx: 0,
+  vy: 0,
+  baseSpeed: 5.4,
+  jumpStrength: -13.8,
+  isGrounded: true,
+  facing: 1,
+  stamina: 100,
+  isDashing: false,
+  dashDuration: 0,
+  dashCooldown: 0,
+  hasBall: true,
+  onFire: false,
+  isDunking: false,
+  dunkTimer: 0,
+  isAiming: false,
+  aimPower: 0,
+  shadows: [],
+
+  reset() {
+    this.x = 90;
+    this.y = 380;
+    this.vx = 0;
+    this.vy = 0;
+    this.stamina = 100;
+    this.hasBall = true;
+    this.isDashing = false;
+    this.onFire = false;
+    this.isDunking = false;
+    this.isAiming = false;
+    this.aimPower = 0;
+    this.shadows = [];
+  },
+
+  update() {
+    if (this.dashCooldown > 0) this.dashCooldown--;
+    if (this.dashDuration > 0) {
+      this.dashDuration--;
+      if (this.dashDuration <= 0) this.isDashing = false;
+    }
+
+    if (this.isDunking) {
+      this.dunkTimer--;
+      if (this.dunkTimer <= 0) {
+        this.isDunking = false;
+        this.hasBall = true;
+      }
+      return;
+    }
+
+    // Estelas de rapidez y fuego
+    if ((this.isDashing || this.onFire) && Math.random() < 0.7) {
+      this.shadows.push({ x: this.x, y: this.y, life: 14, fire: this.onFire });
+    }
+    for (let i = this.shadows.length - 1; i >= 0; i--) {
+      this.shadows[i].life--;
+      if (this.shadows[i].life <= 0) this.shadows.splice(i, 1);
+    }
+
+    if (this.isAiming && this.hasBall) {
+      if (this.aimPower < 20) this.aimPower += 0.6;
+    }
+
+    const currentSpeed = this.onFire ? this.baseSpeed * 1.35 : this.baseSpeed;
+    if (!this.isDashing) {
+      if (keys.left) {
+        this.vx = -currentSpeed;
+        this.facing = -1;
+      } else if (keys.right) {
+        this.vx = currentSpeed;
+        this.facing = 1;
+      } else {
+        this.vx *= 0.75;
+      }
+
+      if (keys.up && this.isGrounded) {
+        this.vy = this.jumpStrength;
+        this.isGrounded = false;
+        playChiptune(220, 'triangle', 0.08);
+      }
+
+      // HABILIDAD: RAPIDEZ (LIGHTNING DASH)
+      if (keys.dash && this.dashCooldown <= 0 && this.stamina >= 12) {
+        this.isDashing = true;
+        this.dashDuration = 16;
+        this.dashCooldown = 35;
+        this.vx = this.facing * 16.5;
+        this.stamina -= 10;
+        playChiptune(460, 'sawtooth', 0.15);
+        createParticles(this.x + 19, this.y + 31, 15, '#00ffff');
+        spawnFloatingText(this.x, this.y - 25, "⚡ ¡LIGHTNING DASH!", "#00ffff");
+      }
+    }
+
+    this.vy += 0.68;
+    this.x += this.vx;
+    this.y += this.vy;
+
+    if (this.y >= 380) {
+      this.y = 380;
+      this.vy = 0;
+      this.isGrounded = true;
+    }
+    if (this.x < 15) this.x = 15;
+    if (this.x > 905) this.x = 905;
+    if (this.stamina < 100) this.stamina += 0.12;
+  },
+
+  draw() {
+    this.shadows.forEach(s => {
+      ctx.fillStyle = s.fire ? `rgba(255,100,0,${s.life/18})` : `rgba(0,220,255,${s.life/18})`;
+      ctx.fillRect(s.x, s.y, this.w, this.h);
+    });
+
+    ctx.save();
+    ctx.translate(this.x + 19, this.y + 31);
+    if (this.facing === -1) ctx.scale(-1, 1);
+
+    if (this.onFire) {
+      ctx.strokeStyle = '#ff5500';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(-23, -35, 46, 70);
+    }
+
+    // Piel y pelo
+    ctx.fillStyle = '#f8b185';
+    ctx.fillRect(-9, -27, 18, 14);
+    ctx.fillStyle = '#2d1808';
+    ctx.fillRect(-10, -31, 20, 7);
+    ctx.fillStyle = '#00ffff';
+    ctx.fillRect(-9, -25, 18, 4);
+
+    // Camiseta azul #7
+    ctx.fillStyle = '#0066ff';
+    ctx.fillRect(-13, -13, 26, 26);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 13px Courier';
+    ctx.textAlign = 'center';
+    ctx.fillText('7', 0, 5);
+
+    // Pantalones cortos
+    ctx.fillStyle = '#0044aa';
+    ctx.fillRect(-12, 13, 24, 15);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-10, 28, 7, 8);
+    ctx.fillRect(3, 28, 7, 8);
+
+    // Balón
+    if (this.hasBall && !this.isDunking) {
+      const bounce = Math.sin(Date.now() * 0.016) * 7;
+      ctx.fillStyle = this.onFire ? '#ff2200' : '#ff6600';
+      ctx.beginPath();
+      ctx.arc(16, 12 + bounce, 8.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Línea de tiro parabólico
+    if (this.isAiming && this.hasBall) {
+      ctx.save();
+      ctx.strokeStyle = '#00ffcc';
+      ctx.lineWidth = 2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      let sx = this.x + (this.facing === 1 ? 30 : -10);
+      let sy = this.y + 10;
+      let svx = this.facing * (8.5 + this.aimPower * 0.45);
+      let svy = -(9.5 + this.aimPower * 0.45);
+      ctx.moveTo(sx, sy);
+      for (let t = 0; t < 22; t++) {
+        svy += 0.52;
+        sx += svx;
+        sy += svy;
+        ctx.lineTo(sx, sy);
+      }
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+};
+
+// --- TIROS Y MATES (CREATIVIDAD) ---
+let activeBasketballs = [];
+
+function executeShot() {
+  if (gameState !== 'PLAYING') return;
+
+  const distToRim = Math.abs(Brad.x - hoop.rx);
+  if (distToRim < 110 && !Brad.isGrounded && Brad.hasBall) {
+    executeSlamDunk();
+    return;
+  }
+
+  if (!Brad.hasBall) return;
+  Brad.hasBall = false;
+
+  const power = Brad.aimPower || 8;
+  const isTrick = Brad.isDashing || Brad.onFire || power > 12;
+
+  activeBasketballs.push({
+    x: Brad.x + (Brad.facing === 1 ? 35 : -10),
+    y: Brad.y + 10,
+    vx: Brad.facing * (8.5 + power * 0.45),
+    vy: -(9.5 + power * 0.45),
+    r: 9,
+    isTrick: isTrick,
+    fire: Brad.onFire
+  });
+
+  Brad.aimPower = 0;
+  Brad.isAiming = false;
+  playChiptune(320, 'sine', 0.1);
+  spawnFloatingText(Brad.x, Brad.y - 20, isTrick ? "¡TRICK SHOT!" : "¡TIRO!", '#ffaa00');
+
+  setTimeout(() => Brad.hasBall = true, 950);
+}
+
+function executeSlamDunk() {
+  Brad.isDunking = true;
+  Brad.dunkTimer = 30;
+  Brad.hasBall = false;
+  Brad.x = hoop.rx - 15;
+  Brad.y = hoop.ry - 20;
+  Brad.vy = 0;
+
+  soundDunk();
+  cameraShake = 22;
+  const pts = Brad.onFire ? 800 : 500;
+  score += pts;
+  basketsInLevel++;
+  streak++;
+  if (streak >= 2) Brad.onFire = true;
+  shotClock = 24;
+
+  createParticles(hoop.rx + 15, hoop.ry + 10, 35, '#ffaa00');
+  spawnFloatingText(hoop.rx - 50, hoop.ry - 35, "💥 ¡SLAM DUNK ACROBÁTICO!", "#ff3300");
+
+  if (CoachBoss.active) {
+    CoachBoss.hp -= 35;
+    spawnFloatingText(CoachBoss.x + 20, CoachBoss.y, "-35 HP", "#ff0044");
+    if (CoachBoss.hp <= 0) completeVictory();
+  }
+  verifyLevelProgress();
+}
+
+// --- ENEMIGOS (LA PEREZA) ---
+let enemies = [];
+function spawnEnemy() {
+  const isAirborne = Math.random() < 0.35 && currentLevel >= 2;
+  enemies.push({
+    x: 930,
+    y: isAirborne ? 260 + Math.random() * 80 : 386,
+    w: isAirborne ? 36 : 42,
+    h: isAirborne ? 36 : 54,
+    vx: -(1.6 + Math.random() * 1.6),
+    type: isAirborne ? 'procrastinacion' : 'pereza'
+  });
+}
+
+// --- CANASTA ---
+const hoop = {
+  x: 810,
+  y: 230,
+  rx: 800,
+  ry: 245,
+  w: 42,
+  sway: 0,
+  draw() {
+    ctx.fillStyle = '#222';
+    ctx.fillRect(this.x + 35, this.y - 40, 10, 240);
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(this.x + 28, this.y - 50, 6, 75);
+    ctx.fillStyle = '#ff4400';
+    ctx.fillRect(this.rx, this.ry, this.w, 5);
+
+    if (this.sway > 0) this.sway *= 0.92;
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1.3;
+    ctx.beginPath();
+    for (let i = 0; i <= this.w; i += 7) {
+      ctx.moveTo(this.rx + i, this.ry + 5);
+      ctx.lineTo(this.rx + i * 0.7 + 6 + Math.sin(Date.now() * 0.05) * this.sway, this.ry + 26);
+    }
+    ctx.stroke();
+  }
+};
+
+// --- JEFE FINAL: LA SOMBRA DEL COACH ---
+const CoachBoss = {
+  active: false,
+  hp: 120,
+  maxHp: 120,
+  x: 720,
+  y: 110,
+  w: 170,
+  h: 290,
+  timer: 0,
+  projectiles: [],
+
+  update() {
+    if (!this.active) return;
+    this.timer++;
+
+    if (this.timer % 130 === 0) {
+      soundWhistle();
+      cameraShake = 8;
+      this.projectiles.push({ x: this.x - 10, y: 260, vx: -7, type: 'whistle', size: 16 });
+    }
+    if (this.timer % 190 === 0 && this.hp < 90) {
+      this.projectiles.push({ x: Brad.x, y: 10, vx: 0, vy: 6.5, type: 'board', size: 28 });
+    }
+    if (this.timer % 240 === 0 && this.hp < 50) {
+      this.projectiles.push({ x: this.x, y: 160, vx: -12, vy: 0, type: 'laser', size: 30 });
+      spawnFloatingText(this.x - 50, 150, "⚡ ¡JUICIO CRÍTICO!", "#ff00ff");
+    }
+
+    for (let i = this.projectiles.length - 1; i >= 0; i--) {
+      let p = this.projectiles[i];
+      p.x += p.vx || 0;
+      p.y += p.vy || 0;
+      if (Math.abs(p.x - Brad.x) < 28 && Math.abs(p.y - Brad.y) < 38) {
+        if (!Brad.isDashing) {
+          Brad.stamina -= 28;
+          Brad.onFire = false;
+          streak = 0;
+          soundHurt();
+          this.projectiles.splice(i, 1);
+          if (Brad.stamina <= 0) triggerGameOver("EL MIEDO A DECEPCIONAR AL COACH PARALIZÓ TU JUEGO");
+          continue;
+        } else {
+          this.projectiles.splice(i, 1);
+          createParticles(p.x, p.y, 12, '#00ffff');
+          continue;
+        }
+      }
+      if (p.x < -40 || p.y > 500) this.projectiles.splice(i, 1);
+    }
+  },
+
+  draw() {
+    if (!this.active) return;
+    ctx.save();
+    ctx.fillStyle = 'rgba(18, 10, 32, 0.95)';
+    ctx.fillRect(this.x, this.y, this.w, this.h);
+
+    ctx.fillStyle = '#ff1133';
+    ctx.fillRect(this.x + 35, this.y + 55, 22, 10);
+    ctx.fillRect(this.x + 90, this.y + 55, 22, 10);
+
+    ctx.fillStyle = '#ffd700';
+    ctx.fillRect(this.x + 68, this.y + 115, 16, 20);
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(this.x - 30, this.y + 130, 48, 65);
+    ctx.fillStyle = '#cc0000';
+    ctx.font = 'bold 11px Courier';
+    ctx.fillText('TACTICA', this.x - 22, this.y + 155);
+    ctx.fillText('CRITICA', this.x - 22, this.y + 175);
+
+    ctx.fillStyle = '#111';
+    ctx.fillRect(300, 35, 360, 22);
+    ctx.fillStyle = this.hp < 40 ? '#ff0033' : '#ff9900';
+    ctx.fillRect(300, 35, (this.hp / this.maxHp) * 360, 22);
+    ctx.strokeStyle = '#fff';
+    ctx.strokeRect(300, 35, 360, 22);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 12px Courier';
+    ctx.textAlign = 'center';
+    ctx.fillText('JEFE FINAL: LA SOMBRA DEL COACH', 480, 51);
+
+    this.projectiles.forEach(p => {
+      if (p.type === 'whistle') {
+        ctx.fillStyle = '#ff2244';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (p.type === 'laser') {
+        ctx.fillStyle = '#ff00ff';
+        ctx.fillRect(p.x - 20, p.y - 8, 40, 16);
+      } else {
+        ctx.fillStyle = '#fff';
+        ctx.fillRect(p.x - 14, p.y - 18, 28, 36);
+      }
+    });
+    ctx.restore();
+  }
+};
+
+// --- EFECTOS VISUALES ---
+let particles = [];
+let floatingTexts = [];
+
+function createParticles(x, y, count = 10, color = '#ff6600') {
+  for (let i = 0; i < count; i++) {
+    particles.push({
+      x,
+      y,
+      vx: (Math.random() - 0.5) * 8,
+      vy: (Math.random() - 0.5) * 8,
+      size: 3 + Math.random() * 4,
+      color,
+      life: 24
+    });
+  }
+}
+
+function spawnFloatingText(x, y, text, color = '#fff') {
+  floatingTexts.push({ x, y, text, color, life: 45 });
+}
+
+function verifyLevelProgress() {
+  if (!CoachBoss.active && basketsInLevel >= (currentLevel === 1 ? 3 : 4)) {
+    currentLevel++;
+    basketsInLevel = 0;
+    if (currentLevel === 3) {
+      CoachBoss.active = true;
+      CoachBoss.hp = CoachBoss.maxHp;
+      soundWhistle();
+    }
+  }
+}
+
+function triggerGameOver(reason) {
+  gameState = 'GAMEOVER';
+  gameOverReason = reason;
+  playChiptune(120, 'sawtooth', 0.4);
+}
+
+function completeVictory() {
+  gameState = 'VICTORY';
+  playChiptune(650, 'square', 0.5);
+}
+
+// --- BUCLE PRINCIPAL ---
+function gameLoop() {
+  if (gameState === 'PLAYING') {
+    clockCounter++;
+    if (clockCounter >= 60) {
+      clockCounter = 0;
+      shotClock--;
+      if (shotClock <= 0) {
+        shotClock = 24;
+        Brad.stamina -= 18;
+        Brad.onFire = false;
+        streak = 0;
+        if (Brad.stamina <= 0) triggerGameOver("LA PEREZA TE ROBÓ EL BALÓN POR FALTA DE TIEMPO");
+      }
+    }
+
+    Brad.update();
+    CoachBoss.update();
+
+    if (!CoachBoss.active && Math.random() < 0.016 && enemies.length < 4) spawnEnemy();
+
+    // Actualización de balones
+    for (let i = activeBasketballs.length - 1; i >= 0; i--) {
+      let b = activeBasketballs[i];
+      b.vy += 0.5;
+      b.x += b.vx;
+      b.y += b.vy;
+
+      if (b.x > hoop.rx && b.x < hoop.rx + hoop.w && b.y > hoop.ry - 10 && b.y < hoop.ry + 22 && b.vy > 0) {
+        activeBasketballs.splice(i, 1);
+        const pts = (b.isTrick ? 350 : 200) * (Brad.onFire ? 2 : 1);
+        score += pts;
+        basketsInLevel++;
+        streak++;
+        if (streak >= 2) Brad.onFire = true;
+        shotClock = 24;
+        hoop.sway = 15;
+
+        soundSwish();
+        createParticles(hoop.rx + 15, hoop.ry + 10, 25, Brad.onFire ? '#ff3300' : '#00ffcc');
+        spawnFloatingText(hoop.rx - 20, hoop.ry - 20, `+${pts} ¡SWISH!`, '#00ffaa');
+
+        if (CoachBoss.active) {
+          CoachBoss.hp -= b.isTrick ? 28 : 16;
+          spawnFloatingText(CoachBoss.x + 20, CoachBoss.y, "-HP", "#ff0033");
+          cameraShake = 10;
+          if (CoachBoss.hp <= 0) completeVictory();
+        }
+        verifyLevelProgress();
+        continue;
+      }
+
+      for (let j = enemies.length - 1; j >= 0; j--) {
+        let e = enemies[j];
+        if (Math.abs(b.x - e.x) < 30 && Math.abs(b.y - e.y) < 30) {
+          enemies.splice(j, 1);
+          activeBasketballs.splice(i, 1);
+          score += 150;
+          createParticles(e.x, e.y, 14, '#ff9900');
+          playChiptune(400, 'square', 0.1);
+          break;
+        }
+      }
+      if (b.y > 440 || b.x > 960) activeBasketballs.splice(i, 1);
+    }
+
+    // Actualización de enemigos
+    for (let i = enemies.length - 1; i >= 0; i--) {
+      let e = enemies[i];
+      e.x += e.vx;
+      if (Math.abs(Brad.x - e.x) < 30 && Math.abs(Brad.y - e.y) < 35) {
+        if (Brad.isDashing || Brad.onFire) {
+          enemies.splice(i, 1);
+          score += 100;
+          createParticles(e.x, e.y, 16, '#00ffff');
+          playChiptune(600, 'square', 0.1);
+        } else {
+          Brad.stamina -= 0.65;
+          if (Brad.stamina <= 0) triggerGameOver("LA PEREZA TE ROBÓ EL BALÓN Y ACABÓ CON TU PARTIDO");
+        }
+      }
+      if (e.x < -30) enemies.splice(i, 1);
+    }
+
+    for (let i = particles.length - 1; i >= 0; i--) {
+      let p = particles[i];
+      p.x += p.vx;
+      p.y += p.vy;
+      p.life--;
+      if (p.life <= 0) particles.splice(i, 1);
+    }
+    for (let i = floatingTexts.length - 1; i >= 0; i--) {
+      let ft = floatingTexts[i];
+      ft.y -= 0.9;
+      ft.life--;
+      if (ft.life <= 0) floatingTexts.splice(i, 1);
+    }
+  }
+
+  // --- DIBUJADO DE LA ESCENA ---
+  ctx.save();
+  if (cameraShake > 0) {
+    ctx.translate((Math.random() - 0.5) * cameraShake, (Math.random() - 0.5) * cameraShake);
+    cameraShake--;
+  }
+
+  let skyGrad = ctx.createLinearGradient(0, 0, 0, 440);
+  if (currentLevel === 1) {
+    skyGrad.addColorStop(0, '#0a192f');
+    skyGrad.addColorStop(1, '#1b3b5a');
+  } else if (currentLevel === 2) {
+    skyGrad.addColorStop(0, '#31103f');
+    skyGrad.addColorStop(1, '#d85d77');
+  } else {
+    skyGrad.addColorStop(0, '#040714');
+    skyGrad.addColorStop(1, '#0c2444');
+  }
+  ctx.fillStyle = skyGrad;
+  ctx.fillRect(0, 0, 960, 440);
+
+  let floorGrad = ctx.createLinearGradient(0, 440, 0, 540);
+  floorGrad.addColorStop(0, '#b8621b');
+  floorGrad.addColorStop(1, '#663300');
+  ctx.fillStyle = floorGrad;
+  ctx.fillRect(0, 440, 960, 100);
+
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(20, 440, 920, 90);
+  ctx.beginPath();
+  ctx.arc(830, 440, 160, Math.PI, Math.PI * 1.5, false);
+  ctx.stroke();
+
+  hoop.draw();
+
+  enemies.forEach(e => {
+    ctx.fillStyle = e.type === 'procrastinacion' ? '#9b59b6' : '#57606f';
+    ctx.fillRect(e.x, e.y, e.w, e.h);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold 9px Courier';
+    ctx.fillText(e.type === 'procrastinacion' ? 'PROCRAST' : 'PEREZA', e.x + 2, e.y + 25);
+  });
+
+  activeBasketballs.forEach(b => {
+    ctx.fillStyle = b.isTrick ? '#00e5ff' : '#ff6600';
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+  });
+
+  particles.forEach(p => {
+    ctx.fillStyle = p.color;
+    ctx.fillRect(p.x, p.y, p.size, p.size);
+  });
+
+  Brad.draw();
+  CoachBoss.draw();
+
+  floatingTexts.forEach(ft => {
+    ctx.fillStyle = ft.color;
+    ctx.font = 'bold 13px Courier';
+    ctx.fillText(ft.text, ft.x, ft.y);
+  });
+
+  // HUD
+  ctx.fillStyle = 'rgba(10, 15, 25, 0.92)';
+  ctx.fillRect(10, 10, 940, 44);
+  ctx.strokeStyle = '#00e1ff';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, 940, 44);
+
+  ctx.fillStyle = '#00ffff';
+  ctx.font = 'bold 15px Courier';
+  ctx.textAlign = 'left';
+  ctx.fillText('BRAD #7', 25, 37);
+
+  const levelTitles = ['1: FÍSICO', '2: PERSONAL', '3: PROFESIONAL'];
+  ctx.fillStyle = '#ffaa00';
+  ctx.fillText(`NIVEL: ${levelTitles[currentLevel - 1]}`, 160, 37);
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(`SCORE: ${score}`, 390, 37);
+
+  if (Brad.onFire) {
+    ctx.fillStyle = '#ff3300';
+    ctx.fillText('🔥 ON FIRE!', 540, 37);
+  }
+
+  ctx.fillStyle = shotClock <= 5 ? '#ff2222' : '#ff9900';
+  ctx.fillText(`RELOJ: ${shotClock}s`, 680, 37);
+
+  if (!CoachBoss.active) {
+    ctx.fillStyle = '#00ffcc';
+    ctx.fillText(`CANASTAS: ${basketsInLevel}/${currentLevel === 1 ? 3 : 4}`, 810, 37);
+  }
+
+  ctx.fillStyle = '#222';
+  ctx.fillRect(25, 62, 170, 12);
+  ctx.fillStyle = Brad.stamina > 35 ? '#00e1ff' : '#ff2222';
+  ctx.fillRect(25, 62, Math.max(0, (Brad.stamina / 100) * 170), 12);
+  ctx.strokeStyle = '#fff';
+  ctx.strokeRect(25, 62, 170, 12);
+
+  ctx.restore();
+
+  // Pantallas de Título, Derrota y Victoria
+  if (gameState === 'TITLE') {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.88)';
+    ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = '#00e1ff';
+    ctx.font = 'bold 36px Courier';
+    ctx.textAlign = 'center';
+    ctx.fillText('BRAD #7: THE NEVER GIVE UP HOOPS', 480, 130);
+    ctx.fillStyle = '#ffaa00';
+    ctx.font = 'bold 18px Courier';
+    ctx.fillText('★ EDICIÓN PC ★', 480, 165);
+
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '14px Courier';
+    ctx.fillText('NIVELES: 1. Físico  |  2. Personal  |  3. Profesional', 480, 220);
+    ctx.fillText('RIVAL: La Pereza (Destrúyela con tu velocidad)', 480, 250);
+    ctx.fillText('SUPERPODERES: Rapidez (Dash) & Creatividad (Tiros y Mates)', 480, 280);
+    ctx.fillText('JEFE FINAL: La Sombra del Coach (Tu miedo a decepcionarlo)', 480, 310);
+
+    ctx.fillStyle = '#00ffcc';
+    ctx.font = 'bold 16px Courier';
+    ctx.fillText('[A / D] Moverse  |  [W] Saltar  |  [SHIFT] Dash  |  [ESPACIO] Tiro/Mate', 480, 370);
+
+    ctx.fillStyle = '#ffff00';
+    ctx.font = 'bold 22px Courier';
+    ctx.fillText('¡PRESIONA [ESPACIO] O HAZ CLIC PARA JUGAR!', 480, 450);
+  } else if (gameState === 'GAMEOVER') {
+    ctx.fillStyle = 'rgba(25, 0, 0, 0.92)';
+    ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = '#ff2222';
+    ctx.font = 'bold 46px Courier';
+    ctx.textAlign = 'center';
+    ctx.fillText('GAME OVER', 480, 160);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 18px Courier';
+    ctx.fillText('EL HÁBITO QUE TE DERROTÓ:', 480, 230);
+    ctx.fillStyle = '#ffaa00';
+    ctx.font = 'bold 20px Courier';
+    ctx.fillText(`"${gameOverReason}"`, 480, 275);
+    ctx.fillStyle = '#00e1ff';
+    ctx.font = 'italic 18px Courier';
+    ctx.fillText('Brad, recuerda tu lema: "Yo nunca me rindo".', 480, 340);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = 'bold 20px Courier';
+    ctx.fillText('PRESIONA [ESPACIO] PARA REINTENTAR', 480, 420);
+  } else if (gameState === 'VICTORY') {
+    ctx.fillStyle = 'rgba(0, 30, 60, 0.94)';
+    ctx.fillRect(0, 0, 960, 540);
+    ctx.fillStyle = '#ffd700';
+    ctx.fillRect(455, 70, 50, 60);
+    ctx.fillRect(445, 130, 70, 15);
+    ctx.fillRect(465, 145, 30, 25);
+    ctx.fillRect(440, 170, 80, 20);
+
+    ctx.fillStyle = '#00ffcc';
+    ctx.font = 'bold 36px Courier';
+    ctx.textAlign = 'center';
+    ctx.fillText('¡CAMPEÓN ABSOLUTO, BRAD #7!', 480, 235);
+    ctx.fillStyle = '#ffffff';
+    ctx.font = '16px Courier';
+    ctx.fillText('Conquistaste tus 3 metas y demostraste al Coach tu grandeza.', 480, 280);
+    ctx.fillStyle = '#ffbb00';
+    ctx.font = 'bold 30px Courier';
+    ctx.fillText('« YO NUNCA ME RINDO »', 480, 350);
+    ctx.fillStyle = '#00e1ff';
+    ctx.font = 'bold 18px Courier';
+    ctx.fillText(`SCORE FINAL: ${score} PUNTOS`, 480, 410);
+    ctx.fillStyle = '#aaaaaa';
+    ctx.font = '14px Courier';
+    ctx.fillText('PRESIONA [ESPACIO] PARA OTRA TEMPORADA', 480, 465);
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+
+// --- TECLADO PARA COMPUTADORA ---
+const keys = { left: false, right: false, up: false, dash: false };
+
+window.addEventListener('keydown', (e) => {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+
+  if (gameState !== 'PLAYING') {
+    if (e.code === 'Space' || e.code === 'Enter') {
+      gameState = 'PLAYING';
+      score = 0;
+      currentLevel = 1;
+      basketsInLevel = 0;
+      shotClock = 24;
+      enemies = [];
+      activeBasketballs = [];
+      CoachBoss.projectiles = [];
+      Brad.reset();
+      CoachBoss.active = false;
+    }
+    return;
+  }
+
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = true;
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = true;
+  if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = true;
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyJ') keys.dash = true;
+
+  if (e.code === 'Space' || e.code === 'KeyK') {
+    e.preventDefault();
+    Brad.isAiming = true;
+  }
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.code === 'KeyA' || e.code === 'ArrowLeft') keys.left = false;
+  if (e.code === 'KeyD' || e.code === 'ArrowRight') keys.right = false;
+  if (e.code === 'KeyW' || e.code === 'ArrowUp') keys.up = false;
+  if (e.code === 'ShiftLeft' || e.code === 'ShiftRight' || e.code === 'KeyJ') keys.dash = false;
+
+  if (e.code === 'Space' || e.code === 'KeyK') {
+    e.preventDefault();
+    if (Brad.isAiming) executeShot();
+  }
+});
+
+canvas.addEventListener('click', () => {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (gameState !== 'PLAYING') {
+    gameState = 'PLAYING';
+    score = 0;
+    currentLevel = 1;
+    basketsInLevel = 0;
+    shotClock = 24;
+    enemies = [];
+    activeBasketballs = [];
+    CoachBoss.projectiles = [];
+    Brad.reset();
+    CoachBoss.active = false;
+  }
+});
+
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
