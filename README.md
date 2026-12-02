@@ -1,7 +1,6 @@
 Juego de Baloncesto
 [Descripción breve y atractiva de tu juego en 2 o 3 líneas. Ejemplo: Juego arcade de baloncesto en 2D donde debes encestar la mayor cantidad de puntos antes de que se acabe el tiempo.]
 
-![Captura del juego](ruta/a/tu-captura.png)
 
 ## ✨ Características
 * **Modos de juego:** [Ej. Un jugador contra reloj, 1 vs 1 local, torneo].
